@@ -152,14 +152,38 @@ class OllamaClient:
         except httpx.RequestError as error:
             raise OllamaError(f"Lost connection to Ollama at {self.url}") from error
 
+    async def load(self, model: Model) -> None:
+        """Load a model into memory without generating anything."""
+        await self._touch(model)
+
+    async def unload(self, model: Model) -> None:
+        """Remove a model from memory; its files stay on disk."""
+        await self._touch(model, keep_alive=0)
+
+    async def delete(self, name: str) -> None:
+        """Delete a model from disk."""
+        await self._request("DELETE", "/api/delete", {"model": name})
+
+    async def _touch(self, model: Model, **options: Any) -> None:
+        """Send an empty request, which only loads or unloads the model."""
+        body = {"model": model.name, **options}
+        if model.can_chat:
+            await self._request("POST", "/api/generate", body)
+        else:  # embedding models reject /api/generate
+            await self._request("POST", "/api/embed", {**body, "input": []})
+
     async def _get(self, path: str) -> dict[str, Any]:
+        return (await self._request("GET", path)).json()
+
+    async def _request(
+        self, method: str, path: str, body: dict[str, Any] | None = None
+    ) -> httpx.Response:
+        # Loading can take minutes, so only plain GETs get a read timeout.
+        timeout = httpx.Timeout(10, read=10 if method == "GET" else None)
         try:
-            response = await self._http.get(path)
-            response.raise_for_status()
-        except httpx.HTTPStatusError as error:
-            raise OllamaError(
-                f"Ollama returned HTTP {error.response.status_code} for {path}"
-            ) from error
+            response = await self._http.request(method, path, json=body, timeout=timeout)
         except httpx.RequestError as error:
             raise OllamaError(f"Cannot reach Ollama at {self.url}") from error
-        return response.json()
+        if response.is_error:
+            raise OllamaError(error_message(response.text, response.status_code))
+        return response

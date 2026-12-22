@@ -81,12 +81,23 @@ class ChatPanel(Vertical):
             except WorkerCancelled:
                 pass
 
+    async def forget(self, model_name: str) -> None:
+        """Drop the conversation with a model that no longer exists."""
+        if self.model is not None and self.model.name == model_name:
+            await self.stop()
+            self.model = None
+            self.close()
+        self.histories.pop(model_name, None)
+
+    def close(self) -> None:
+        self.display = False
+        self.post_message(self.Closed())
+
     async def action_stop_or_close(self) -> None:
         if self.replying:
             await self.stop()
         else:
-            self.display = False
-            self.post_message(self.Closed())
+            self.close()
 
     @on(Input.Submitted)
     def send(self, event: Input.Submitted) -> None:

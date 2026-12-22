@@ -1,6 +1,7 @@
 """The lamager terminal interface."""
 
 import asyncio
+from collections.abc import Awaitable
 from datetime import datetime
 
 from rich.text import Text
@@ -11,6 +12,7 @@ from textual.widgets import DataTable, Footer, Header, Static
 
 from lamager.chat import ChatPanel
 from lamager.client import Model, OllamaClient, OllamaError, RunningModel
+from lamager.confirm import ConfirmScreen
 
 REFRESH_SECONDS = 2
 COLUMNS = ("", "Model", "Size", "Params", "Quant", "Capabilities", "Processor", "Unloads in")
@@ -39,7 +41,8 @@ def format_remaining(expires_at: datetime) -> str:
     return f"{seconds}s"
 
 
-def make_row(model: Model, active: RunningModel | None) -> list[Text]:
+def make_row(model: Model, active: RunningModel | None, activity: str | None) -> list[Text]:
+    processor = activity or (format_processor(active) if active else "")
     return [
         Text("●", style="green") if active else Text("○", style="dim"),
         Text(model.name, style="bold" if active else ""),
@@ -47,13 +50,19 @@ def make_row(model: Model, active: RunningModel | None) -> list[Text]:
         Text(model.parameters, justify="right"),
         Text(model.quantization),
         Text(", ".join(model.capabilities)),
-        Text(format_processor(active) if active else ""),
+        Text(processor, style="italic" if activity else ""),
         Text(format_remaining(active.expires_at) if active else ""),
     ]
 
 
 class ModelTable(DataTable[Text]):
-    BINDINGS = [("enter", "select_cursor", "Chat")]
+    # The actions live on the app; binding them here keeps them out of the chat input.
+    BINDINGS = [
+        ("enter", "select_cursor", "Chat"),
+        ("l", "app.load_model", "Load"),
+        ("u", "app.unload_model", "Unload"),
+        ("d", "app.delete_model", "Delete"),
+    ]
 
 
 class LamagerApp(App[None]):
@@ -71,6 +80,8 @@ class LamagerApp(App[None]):
         super().__init__()
         self.ollama = OllamaClient()
         self.models: list[Model] = []
+        self.loaded: dict[str, RunningModel] = {}
+        self.activities: dict[str, str] = {}  # model name -> what we are doing to it
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -89,8 +100,19 @@ class LamagerApp(App[None]):
     async def on_unmount(self) -> None:
         await self.ollama.close()
 
+    def selected_model(self) -> Model | None:
+        """The model under the cursor, unless an action on it is still running."""
+        position = self.query_one(ModelTable).cursor_row
+        if not 0 <= position < len(self.models):
+            return None
+        model = self.models[position]
+        if model.name in self.activities:
+            self.notify(f"{model.name} is busy", severity="warning", markup=False)
+            return None
+        return model
+
     async def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        model = next((m for m in self.models if m.name == event.row_key.value), None)
+        model = self.selected_model()
         if model is None:
             return
         if not model.can_chat:
@@ -100,6 +122,57 @@ class LamagerApp(App[None]):
 
     def on_chat_panel_closed(self) -> None:
         self.query_one(ModelTable).focus()
+
+    @work
+    async def action_load_model(self) -> None:
+        if model := self.selected_model():
+            await self.perform(model, "loading…", self.ollama.load(model))
+
+    @work
+    async def action_unload_model(self) -> None:
+        model = self.selected_model()
+        if model is None:
+            return
+        if model.name not in self.loaded:
+            self.notify(f"{model.name} is not loaded", markup=False)
+            return
+        await self.perform(model, "unloading…", self.ollama.unload(model))
+
+    @work
+    async def action_delete_model(self) -> None:
+        model = self.selected_model()
+        if model is None:
+            return
+        question = (
+            f"Delete {model.name} ({model.size / 1e9:.1f} GB) from disk?\n\n"
+            "This cannot be undone. Other models that share its files keep working."
+        )
+        if not await self.push_screen_wait(ConfirmScreen(question, "Delete")):
+            return
+        if await self.perform(model, "deleting…", self.delete(model)):
+            await self.query_one(ChatPanel).forget(model.name)
+            self.notify(f"Deleted {model.name}", markup=False)
+
+    async def delete(self, model: Model) -> None:
+        if model.name in self.loaded:
+            await self.ollama.unload(model)
+        await self.ollama.delete(model.name)
+
+    async def perform(self, model: Model, activity: str, action: Awaitable[None]) -> bool:
+        """Run an action on a model, showing it in the table. Returns whether it worked."""
+        self.activities[model.name] = activity
+        self.show_models()
+        try:
+            await action
+        except OllamaError as error:
+            self.notify(
+                str(error), title=f"{model.name} failed", severity="error", markup=False
+            )
+            return False
+        finally:
+            del self.activities[model.name]
+            await self.refresh_models()
+        return True
 
     @work
     async def watch_ollama(self) -> None:
@@ -114,11 +187,13 @@ class LamagerApp(App[None]):
                 self.ollama.models(), self.ollama.running()
             )
         except OllamaError as error:
-            self.show_models([])  # we no longer know what is loaded
+            self.loaded = {}  # we no longer know what is loaded
+            self.show_models()
             self.show_status(str(error), error=True)
             return
 
-        self.show_models(running)
+        self.loaded = {model.name: model for model in running}
+        self.show_models()
         vram = sum(model.size_vram for model in running) / 1e9
         disk = sum(model.size for model in self.models) / 1e9
         self.show_status(
@@ -126,10 +201,14 @@ class LamagerApp(App[None]):
             f" · {len(running)} running ({vram:.1f} GB VRAM)"
         )
 
-    def show_models(self, running: list[RunningModel]) -> None:
+    def show_models(self) -> None:
         table = self.query_one(DataTable)
-        loaded = {model.name: model for model in running}
-        rows = {model.name: make_row(model, loaded.get(model.name)) for model in self.models}
+        rows = {
+            model.name: make_row(
+                model, self.loaded.get(model.name), self.activities.get(model.name)
+            )
+            for model in self.models
+        }
 
         if [key.value for key in table.rows] != list(rows):
             self.rebuild_table(table, rows)
