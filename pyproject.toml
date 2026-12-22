@@ -5,6 +5,7 @@ description = "A simple terminal manager for local Ollama models"
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28",
+    "textual>=8.2.8",
 ]
 
 [project.scripts]
