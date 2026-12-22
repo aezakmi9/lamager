@@ -3,18 +3,23 @@
 A simple terminal manager for local [Ollama](https://ollama.com) models: see what is
 installed, what is loaded right now, and chat with any of them.
 
-## Run
+![The model table with a chat open beside it](docs/screenshot.png)
+
+## Install
 
 You need [uv](https://docs.astral.sh/uv/) and a running Ollama.
 
 ```sh
-uv run lamager
+uv tool install git+https://github.com/aezakmi9/lamager
+lamager
 ```
 
-To have the `lamager` command available everywhere:
+Or run it from a copy of the repository:
 
 ```sh
-uv tool install .
+git clone https://github.com/aezakmi9/lamager
+cd lamager
+uv run lamager
 ```
 
 lamager connects to `127.0.0.1:11434`. Set `OLLAMA_HOST` to use another address.
@@ -53,3 +58,7 @@ uv run pytest
 ```
 
 The tests use a fake Ollama, so they need no GPU and never touch your models.
+
+## License
+
+[MIT](LICENSE)
