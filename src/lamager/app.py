@@ -6,8 +6,10 @@ from datetime import datetime
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
+from textual.containers import Horizontal
 from textual.widgets import DataTable, Footer, Header, Static
 
+from lamager.chat import ChatPanel
 from lamager.client import Model, OllamaClient, OllamaError, RunningModel
 
 REFRESH_SECONDS = 2
@@ -50,10 +52,16 @@ def make_row(model: Model, active: RunningModel | None) -> list[Text]:
     ]
 
 
+class ModelTable(DataTable[Text]):
+    BINDINGS = [("enter", "select_cursor", "Chat")]
+
+
 class LamagerApp(App[None]):
     TITLE = "lamager"
     CSS = """
-    #models { height: 1fr; }
+    #main { height: 1fr; }
+    #models { width: 1fr; height: 1fr; }
+    #chat { width: 1fr; display: none; }
     #status { height: 1; padding: 0 1; }
     #status.error { background: $error; color: $text; }
     """
@@ -66,7 +74,9 @@ class LamagerApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield DataTable(id="models", cursor_type="row")
+        with Horizontal(id="main"):
+            yield ModelTable(id="models", cursor_type="row")
+            yield ChatPanel(self.ollama, id="chat")
         yield Static("Connecting to Ollama…", id="status", markup=False)
         yield Footer()
 
@@ -78,6 +88,18 @@ class LamagerApp(App[None]):
 
     async def on_unmount(self) -> None:
         await self.ollama.close()
+
+    async def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        model = next((m for m in self.models if m.name == event.row_key.value), None)
+        if model is None:
+            return
+        if not model.can_chat:
+            self.notify(f"{model.name} cannot chat", severity="warning", markup=False)
+            return
+        await self.query_one(ChatPanel).open(model)
+
+    def on_chat_panel_closed(self) -> None:
+        self.query_one(ModelTable).focus()
 
     @work
     async def watch_ollama(self) -> None:

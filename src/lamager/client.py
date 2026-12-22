@@ -1,6 +1,9 @@
 """Small async client for the Ollama HTTP API."""
 
+import json
 import os
+import re
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Self
@@ -27,6 +30,11 @@ class Model:
     @property
     def can_chat(self) -> bool:
         return "completion" in self.capabilities
+
+    @property
+    def is_base(self) -> bool:
+        """Base models complete text; they were not trained to hold a chat."""
+        return "base" in re.split(r"[:_-]", self.name)
 
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> Self:
@@ -65,6 +73,14 @@ class RunningModel:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class ChatChunk:
+    """One streamed piece of a reply."""
+
+    text: str = ""
+    thinking: str = ""
+
+
 def base_url() -> str:
     """Server address, taken from OLLAMA_HOST when it is set."""
     host = os.environ.get("OLLAMA_HOST", "").strip() or "127.0.0.1"
@@ -76,6 +92,14 @@ def base_url() -> str:
     if url.port is None and url.scheme == "http":
         url = url.copy_with(port=DEFAULT_PORT)
     return str(url)
+
+
+def error_message(body: str, status: int) -> str:
+    """The reason Ollama gave for a failed request, or just its status code."""
+    try:
+        return json.loads(body)["error"]
+    except (ValueError, KeyError, TypeError):
+        return f"Ollama returned HTTP {status}"
 
 
 class OllamaClient:
@@ -101,6 +125,32 @@ class OllamaClient:
         """Models currently loaded in memory."""
         data = await self._get("/api/ps")
         return [RunningModel.from_api(item) for item in data["models"]]
+
+    async def chat(self, model: str, messages: list[dict[str, str]]) -> AsyncIterator[ChatChunk]:
+        """Stream the model's reply to a conversation."""
+        # Loading a big model can take minutes before the first chunk arrives.
+        timeout = httpx.Timeout(10, read=None)
+        body = {"model": model, "messages": messages}
+        try:
+            async with self._http.stream(
+                "POST", "/api/chat", json=body, timeout=timeout
+            ) as response:
+                async for line in response.aiter_lines():
+                    if response.is_error:
+                        raise OllamaError(error_message(line, response.status_code))
+                    data = json.loads(line)
+                    if "error" in data:  # failures after the reply has started
+                        raise OllamaError(data["error"])
+                    message = data.get("message") or {}
+                    yield ChatChunk(
+                        text=message.get("content") or "",
+                        thinking=message.get("thinking") or "",
+                    )
+                response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            raise OllamaError(f"Ollama returned HTTP {error.response.status_code}") from error
+        except httpx.RequestError as error:
+            raise OllamaError(f"Lost connection to Ollama at {self.url}") from error
 
     async def _get(self, path: str) -> dict[str, Any]:
         try:
