@@ -15,12 +15,13 @@ from lamager.catalogue import CATALOGUE, Suggestion
 from lamager.chat import ChatPanel
 from lamager.client import Model, OllamaClient, OllamaError, PullProgress, RunningModel
 from lamager.confirm import ConfirmScreen
+from lamager.hardware import PC, Fit, detect_pc, memory_needed
 from lamager.pull import PullScreen
 
 REFRESH_SECONDS = 2
-INSTALLED_COLUMNS = ("Status", "Model", "Size", "Memory", "Params", "Quant", "Can do")
-AVAILABLE_COLUMNS = ("Status", "Model", "Size", "Good for")
-STATUS_WIDTH = 15  # the same in both tables, so that their columns line up
+INSTALLED_COLUMNS = ("Status", "Model", "Size", "Your PC", "Memory", "Params", "Quant", "Can do")
+AVAILABLE_COLUMNS = ("Status", "Model", "Size", "Your PC", "Good for")
+STATUS_WIDTH = 13  # the same in both tables, so that their columns line up
 BAR_WIDTH = 24
 CAPABILITY_WORDS = {"completion": "chat", "insert": "autocomplete", "embedding": "embeddings"}
 
@@ -50,7 +51,7 @@ def format_remaining(expires_at: datetime) -> str:
 
 
 def format_size(size: int) -> str:
-    return f"{size / 1e9:5.1f} GB"
+    return f"{size / 1e9:4.1f} GB"
 
 
 def format_progress(name: str, progress: PullProgress) -> str:
@@ -72,8 +73,19 @@ def format_capabilities(model: Model) -> str:
     return ", ".join(words)
 
 
+def fit_cell(pc: PC | None, size: int) -> Text:
+    if pc is None:
+        return Text("?", style="dim")
+    fit = pc.fit(size)
+    return Text(fit.label, style=fit.color)
+
+
 def installed_row(
-    model: Model, active: RunningModel | None, activity: str | None, name_width: int
+    model: Model,
+    active: RunningModel | None,
+    activity: str | None,
+    name_width: int,
+    pc: PC | None,
 ) -> list[Text]:
     if activity:
         status = Text(f"… {activity}", style="yellow")
@@ -90,6 +102,7 @@ def installed_row(
         status,
         Text(model.name.ljust(name_width), style="bold"),
         Text(format_size(model.size)),
+        fit_cell(pc, model.size),
         Text(memory),
         Text(model.parameters),
         Text(model.quantization),
@@ -97,11 +110,14 @@ def installed_row(
     ]
 
 
-def available_row(suggestion: Suggestion, download: str | None, name_width: int) -> list[Text]:
+def available_row(
+    suggestion: Suggestion, download: str | None, name_width: int, pc: PC | None
+) -> list[Text]:
     return [
         Text(f"↓ {download}", style="yellow") if download else Text("Not installed", style="dim"),
         Text(suggestion.name.ljust(name_width)),
         Text(format_size(suggestion.size)),
+        fit_cell(pc, suggestion.size),
         Text(suggestion.about),
     ]
 
@@ -171,9 +187,10 @@ class LamagerApp(App[None]):
     #title { width: auto; padding: 0 2; background: $primary; color: $background; text-style: bold; }
     #status { width: 1fr; padding: 0 2; }
     #status.error { background: $error; color: $text; }
+    #pc { width: auto; padding: 0 2; color: $text-muted; }
     #main { height: 1fr; }
-    #tables { width: 1fr; }
-    #chat { width: 1fr; display: none; }
+    #tables { width: 11fr; }
+    #chat { width: 9fr; display: none; }
     #download { height: 1; padding: 0 2; background: $panel; color: $text-warning; display: none; }
 
     ModelTable {
@@ -189,9 +206,10 @@ class LamagerApp(App[None]):
     """
     BINDINGS = [("q", "quit", "Quit")]
 
-    def __init__(self, ollama: OllamaClient | None = None) -> None:
+    def __init__(self, ollama: OllamaClient | None = None, pc: PC | None = None) -> None:
         super().__init__()
         self.ollama = ollama or OllamaClient()
+        self.pc = pc  # when None, found out after the start
         self.theme = "tokyo-night"
         # Kept as attributes, not queried: a refresh can finish while the app is
         # closing, when these are no longer on the screen.
@@ -203,6 +221,7 @@ class LamagerApp(App[None]):
         self.pull_name = ""
         self.pull_state = ""  # shown on the row of the model being downloaded
         self.status = Static("Connecting to Ollama…", id="status", markup=False)
+        self.pc_info = Static(id="pc", markup=False)
         self.models: list[Model] = []
         self.suggestions: list[Suggestion] = []  # the catalogue without what is installed
         self.connected = False  # until then we do not know what is installed
@@ -213,6 +232,7 @@ class LamagerApp(App[None]):
         with Horizontal(id="top"):
             yield Static("lamager", id="title")
             yield self.status
+            yield self.pc_info
         with Horizontal(id="main"):
             with Vertical(id="tables"):
                 yield self.table
@@ -225,7 +245,25 @@ class LamagerApp(App[None]):
         self.table.add_named_columns()
         self.available.add_named_columns()
         self.show_models()
+        self.check_pc()
         self.watch_ollama()
+
+    @work
+    async def check_pc(self) -> None:
+        # The memory of this computer says nothing about an Ollama on another one.
+        if self.pc is None and self.ollama.is_local:
+            self.pc_info.update("Checking your PC…")
+            self.pc = await asyncio.to_thread(detect_pc)
+            self.pc_info.update("")
+        if self.pc is not None:
+            self.pc_info.update(str(self.pc))
+            self.show_models()
+
+    def explain_fit(self, size: int) -> str:
+        if self.pc is None:
+            return ""
+        needed = memory_needed(size) / 1e9
+        return f"Needs about {needed:.1f} GB of memory. {self.pc.fit(size).explanation}"
 
     async def on_unmount(self) -> None:
         await self.ollama.close()
@@ -259,6 +297,8 @@ class LamagerApp(App[None]):
         if self.refuse_second_pull():
             return
         question = f"Download {suggestion.name} ({suggestion.size / 1e9:.1f} GB)?"
+        if advice := self.explain_fit(suggestion.size):
+            question += f"\n\n{advice}"
         if await self.push_screen_wait(ConfirmScreen(question, "Download", danger=False)):
             self.start_pull(suggestion.name)
 
@@ -337,8 +377,19 @@ class LamagerApp(App[None]):
         self.download.display = True
         self.refresh_bindings()
         try:
+            warned = any(s.name == name for s in CATALOGUE)  # its row already tells
             async for progress in self.ollama.pull(name):
                 self.show_pull(name, progress)
+                fit = self.pc.fit(progress.total) if self.pc else None
+                if not warned and fit in (Fit.SLOW, Fit.TOO_BIG):
+                    warned = True
+                    self.notify(
+                        f"{self.explain_fit(progress.total)} Press x to cancel.",
+                        title=f"{name} is a big model",
+                        severity="warning",
+                        timeout=15,
+                        markup=False,
+                    )
         except OllamaError as error:
             self.notify(
                 str(error), title=f"{name} not downloaded", severity="error", markup=False
@@ -418,6 +469,7 @@ class LamagerApp(App[None]):
                     self.loaded.get(model.name),
                     self.activities.get(model.name),
                     name_width,
+                    self.pc,
                 )
                 for model in self.models
             },
@@ -426,7 +478,10 @@ class LamagerApp(App[None]):
             self.available,
             {
                 s.name: available_row(
-                    s, self.pull_state if s.name == self.pull_name else None, name_width
+                    s,
+                    self.pull_state if s.name == self.pull_name else None,
+                    name_width,
+                    self.pc,
                 )
                 for s in self.suggestions
             },

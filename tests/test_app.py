@@ -9,6 +9,7 @@ from lamager import app as app_module
 from lamager.app import LamagerApp
 from lamager.chat import ChatPanel
 from lamager.confirm import ConfirmScreen
+from lamager.hardware import GIB, PC
 from lamager.pull import PullScreen
 
 pytestmark = pytest.mark.anyio
@@ -27,8 +28,8 @@ async def until(condition):
 
 
 @asynccontextmanager
-async def running_app(client):
-    app = LamagerApp(client)
+async def running_app(client, pc=None):
+    app = LamagerApp(client, pc)
     async with app.run_test(size=(120, 30)) as pilot:
         await until(lambda: app.table.row_count)
         yield app, pilot
@@ -260,3 +261,24 @@ async def test_download_box_can_be_closed(client, fake):
         await pilot.press("escape")
         await until(lambda: not isinstance(app.screen, PullScreen))
         assert not fake.sent_to("/api/pull")
+
+
+async def test_says_how_models_will_run(client):
+    async with running_app(client, PC(vram=8 * GIB, ram=32 * GIB)) as (app, pilot):
+        assert app.table.get_cell("chatty:4b", "Your PC").plain == "Fast"
+        assert app.available.get_cell("qwen3-coder:30b", "Your PC").plain == "Slow"
+        app.available.focus()
+        await pilot.press("enter")
+        await until(lambda: isinstance(app.screen, ConfirmScreen))
+        assert "fit completely in your GPU" in app.screen.question
+
+
+async def test_no_guess_for_ollama_on_another_computer(client):
+    async with running_app(client) as (app, _):
+        assert app.table.get_cell("chatty:4b", "Your PC").plain == "?"
+
+
+async def test_warns_when_a_named_model_is_too_big(client):
+    async with running_app(client, PC(vram=0, ram=GIB // 2)) as (app, pilot):
+        await start_download(app, pilot, "new:1b")
+        await until(lambda: any("not have enough" in n.message for n in app._notifications))

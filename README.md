@@ -46,6 +46,14 @@ lamager connects to `127.0.0.1:11434`. Set `OLLAMA_HOST` to use another address.
 ## Good to know
 
 - **✓ Installed** means the model is on disk. **● Loaded** means it is also in memory now.
+- **Your PC** guesses how a model will run, from its size and your GPU memory and RAM:
+  - **Fast**: fits completely in the GPU.
+  - **Slower**: the CPU does a small part of the work.
+  - **Slow**: the CPU does much of the work.
+  - **Too big**: not enough memory.
+
+  It assumes Ollama's default context; a longer one needs more memory. It shows **?** when
+  Ollama runs on another computer, and on Windows, where the memory cannot be read.
 - **Not installed** lists well-known models only, because Ollama has no API for its whole
   library. The list is in `src/lamager/catalogue.py`; `p` downloads anything else.
 - Each model keeps its own conversation until you quit. Nothing is saved to disk.

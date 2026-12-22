@@ -121,6 +121,11 @@ class OllamaClient:
         self.url = url or base_url()
         self._http = httpx.AsyncClient(base_url=self.url, timeout=10, transport=transport)
 
+    @property
+    def is_local(self) -> bool:
+        """Whether Ollama runs on this computer, as far as its address tells."""
+        return httpx.URL(self.url).host in ("localhost", "127.0.0.1", "::1")
+
     async def __aenter__(self) -> Self:
         return self
 
