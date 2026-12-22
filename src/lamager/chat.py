@@ -15,7 +15,8 @@ class ChatPanel(Vertical):
 
     DEFAULT_CSS = """
     ChatPanel {
-        border-left: solid $primary;
+        border: round $foreground 30%;
+        &:focus-within { border: round $primary; }
 
         #chat-title { height: 1; padding: 0 1; background: $panel; text-style: bold; }
         #chat-warning { height: auto; padding: 0 1; color: $text-warning; }

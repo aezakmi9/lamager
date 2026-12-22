@@ -1,9 +1,9 @@
 # lamager
 
 A simple terminal manager for local [Ollama](https://ollama.com) models: see what is
-installed, what is loaded right now, and chat with any of them.
+installed and what is not, what is loaded right now, and chat with any of them.
 
-![The model table with a chat open beside it](docs/screenshot.png)
+![Installed and not installed models, with a chat open beside them](docs/screenshot.png)
 
 ## Install
 
@@ -28,23 +28,26 @@ lamager connects to `127.0.0.1:11434`. Set `OLLAMA_HOST` to use another address.
 
 | Key | Where | Action |
 |---|---|---|
-| `↑` `↓` | table | Choose a model |
-| `Enter` | table | Chat with the model |
-| `l` | table | Load it into memory |
-| `u` | table | Unload it from memory, even if another program is using it |
-| `d` | table | Delete it from disk (asks first) |
-| `p` | table | Download a model by name |
-| `x` | table | Cancel the download |
-| `q` | table | Quit |
+| `↑` `↓` | tables | Choose a model; the arrows cross from one table into the other |
+| `Enter` | Installed | Chat with the model |
+| `l` | Installed | Load it into memory |
+| `u` | Installed | Unload it from memory, even if another program is using it |
+| `d` | Installed | Delete it from disk (asks first) |
+| `Enter` | Not installed | Download the model (asks first) |
+| `p` | tables | Download any model by name |
+| `x` | tables | Cancel the download |
+| `q` | tables | Quit |
 | `Enter` | chat | Send the message |
 | `Esc` | chat | Stop the reply, or close the chat |
 | `Ctrl+N` | chat | Start a new chat, forgetting the current one |
-| `Tab` | anywhere | Switch between the table and the chat |
+| `Tab` | anywhere | Switch between the tables and the chat |
 | `Ctrl+Q` | anywhere | Quit |
 
 ## Good to know
 
-- ● marks a loaded model, ○ one that is only on disk.
+- **✓ Installed** means the model is on disk. **● Loaded** means it is also in memory now.
+- **Not installed** lists well-known models only, because Ollama has no API for its whole
+  library. The list is in `src/lamager/catalogue.py`; `p` downloads anything else.
 - Each model keeps its own conversation until you quit. Nothing is saved to disk.
 - One download runs at a time. Quitting stops it.
 - Embedding models cannot chat. Base models can, but they are made for autocomplete.

@@ -14,7 +14,7 @@ class PullScreen(ModalScreen[str | None]):
     PullScreen {
         align: center middle;
 
-        #dialog { width: 60; height: auto; padding: 1 2; border: thick $primary; background: $surface; }
+        #dialog { width: 60; height: auto; padding: 1 2; border: round $primary; background: $surface; }
         Input { margin: 1 0; }
         #hint { color: $text-muted; }
     }

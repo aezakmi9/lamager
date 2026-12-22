@@ -2,8 +2,9 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
-from textual.widgets import DataTable, Input, Static
+from textual.widgets import Input, Static
 
+from conftest import installed
 from lamager import app as app_module
 from lamager.app import LamagerApp
 from lamager.chat import ChatPanel
@@ -29,7 +30,7 @@ async def until(condition):
 async def running_app(client):
     app = LamagerApp(client)
     async with app.run_test(size=(120, 30)) as pilot:
-        await until(lambda: app.query_one(DataTable).row_count)
+        await until(lambda: app.table.row_count)
         yield app, pilot
 
 
@@ -45,12 +46,69 @@ async def open_chat(app, pilot, text):
 
 async def test_table_follows_ollama(client, fake):
     async with running_app(client) as (app, _):
-        table = app.query_one(DataTable)
-        assert table.get_cell("chatty:4b", "").plain == "○"
+        table = app.table
+        assert table.get_cell("chatty:4b", "Status").plain == "✓ Installed"
         fake.loaded.add("chatty:4b")
-        await until(lambda: table.get_cell("chatty:4b", "").plain == "●")
-        assert table.get_cell("chatty:4b", "Processor").plain == "75% GPU / 25% CPU"
-        assert table.get_cell("chatty:4b", "Unloads in").plain == "never"
+        await until(lambda: table.get_cell("chatty:4b", "Status").plain == "● Loaded")
+        memory = table.get_cell("chatty:4b", "Memory").plain
+        assert memory == "75% GPU · stays loaded"
+
+
+async def test_a_model_is_in_one_table_only(client, fake):
+    async with running_app(client) as (app, _):
+        assert app.available.get_cell("qwen3:4b", "Status").plain == "Not installed"
+        fake.models.append(installed("qwen3:4b", "completion"))
+        await until(lambda: "qwen3:4b" in app.table.rows)
+        assert "qwen3:4b" not in app.available.rows
+        fake.models.pop()
+        await until(lambda: "qwen3:4b" in app.available.rows)
+        assert "qwen3:4b" not in app.table.rows
+
+
+async def test_nothing_is_called_missing_before_ollama_answers(client, fake):
+    fake.online = False
+    app = LamagerApp(client)
+    async with app.run_test():
+        await until(lambda: app.status.has_class("error"))
+        assert not app.available.row_count
+        fake.online = True
+        await until(lambda: app.available.row_count)
+
+
+async def test_arrows_cross_between_the_tables(client):
+    async with running_app(client) as (app, pilot):
+        await pilot.press("down", "down", "down")
+        assert app.focused is app.available and app.available.cursor_row == 0
+        await pilot.press("up")
+        assert app.focused is app.table and app.table.cursor_row == 2
+
+
+@pytest.mark.parametrize("key", ["enter", "escape"])
+async def test_enter_offers_to_download(client, fake, key):
+    async with running_app(client) as (app, pilot):
+        name = app.suggestions[0].name
+        app.available.focus()
+        await pilot.press("enter")
+        await until(lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.pause()
+        await pilot.press(key)
+        await until(lambda: not isinstance(app.screen, ConfirmScreen))
+        if key == "enter":
+            await until(lambda: name in app.table.rows)
+        else:
+            await pilot.pause()
+            assert not fake.sent_to("/api/pull")
+
+
+async def test_download_shows_on_its_row(client, fake):
+    fake.hang = True
+    async with running_app(client) as (app, pilot):
+        await start_download(app, pilot, "qwen3:4b")
+        await until(lambda: app.available.get_cell("qwen3:4b", "Status").plain == "↓ 45%")
+        await pilot.press("x")
+        await until(
+            lambda: app.available.get_cell("qwen3:4b", "Status").plain == "Not installed"
+        )
 
 
 async def test_survives_ollama_going_away(client, fake):
@@ -139,7 +197,7 @@ async def test_delete_after_confirmation(client, fake):
         await pilot.press("down", "d")
         await until(lambda: isinstance(app.screen, ConfirmScreen))
         await pilot.press("y")
-        await until(lambda: app.query_one(DataTable).row_count == 2)
+        await until(lambda: app.table.row_count == 2)
         assert fake.names == ["chatty:4b", "embedder:latest"]
 
 
@@ -171,7 +229,7 @@ async def start_download(app, pilot, name):
 async def test_downloaded_model_appears(client):
     async with running_app(client) as (app, pilot):
         await start_download(app, pilot, "new:1b")
-        await until(lambda: "new:1b" in app.query_one(DataTable).rows)
+        await until(lambda: "new:1b" in app.table.rows)
         await until(lambda: not app.download.display)
 
 
