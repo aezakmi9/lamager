@@ -25,7 +25,10 @@ class ChatPanel(Vertical):
         .note.error { color: $text-error; }
     }
     """
-    BINDINGS = [("escape", "stop_or_close", "Stop / close chat")]
+    BINDINGS = [
+        ("escape", "stop_or_close", "Stop / close chat"),
+        ("ctrl+n", "new_chat", "New chat"),
+    ]
 
     class Closed(Message):
         """The user closed the panel."""
@@ -92,6 +95,12 @@ class ChatPanel(Vertical):
     def close(self) -> None:
         self.display = False
         self.post_message(self.Closed())
+
+    async def action_new_chat(self) -> None:
+        """Start over with the same model, forgetting what was said."""
+        await self.stop()
+        self.histories.pop(self.model.name, None)
+        await self.show_history()
 
     async def action_stop_or_close(self) -> None:
         if self.replying:

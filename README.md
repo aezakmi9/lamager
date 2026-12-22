@@ -31,6 +31,7 @@ lamager connects to `127.0.0.1:11434`. Set `OLLAMA_HOST` to use another address.
 | `q` | table | Quit |
 | `Enter` | chat | Send the message |
 | `Esc` | chat | Stop the reply, or close the chat |
+| `Ctrl+N` | chat | Start a new chat, forgetting the current one |
 | `Tab` | anywhere | Switch between the table and the chat |
 | `Ctrl+Q` | anywhere | Quit |
 

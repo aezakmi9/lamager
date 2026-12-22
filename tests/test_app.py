@@ -89,6 +89,23 @@ async def test_escape_stops_a_reply_then_closes(client, fake):
         await until(lambda: not panel.display)
 
 
+@pytest.mark.parametrize("hang", [False, True])
+async def test_new_chat_forgets_the_conversation(client, fake, hang):
+    fake.hang = hang  # it must also work in the middle of a reply
+    async with running_app(client) as (app, pilot):
+        panel = await open_chat(app, pilot, "hi")
+        note = panel.query_one(".note", Static)
+        await until(lambda: str(note.render()) == "")
+        await pilot.press("ctrl+n")
+        await until(lambda: not panel.query(".user"))
+        assert not panel.replying
+
+        app.query_one(Input).value = "fresh"
+        await pilot.press("enter")
+        await until(lambda: len(fake.sent_to("/api/chat")) == 2)
+        assert fake.sent_to("/api/chat")[1]["messages"] == [{"role": "user", "content": "fresh"}]
+
+
 async def test_embedding_model_cannot_chat(client):
     async with running_app(client) as (app, pilot):
         await pilot.press("down", "down", "enter")
