@@ -77,11 +77,39 @@ class RunningModel:
 
 
 @dataclass(frozen=True, slots=True)
+class ChatStats:
+    """What Ollama measured while it replied."""
+
+    prompt_tokens: int
+    reply_tokens: int
+    reply_seconds: float
+    cut_off: bool  # there was no room for the rest of the reply
+
+    @property
+    def total_tokens(self) -> int:
+        return self.prompt_tokens + self.reply_tokens
+
+    @property
+    def tokens_per_second(self) -> float:
+        return self.reply_tokens / self.reply_seconds if self.reply_seconds else 0
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> Self:
+        return cls(
+            prompt_tokens=data.get("prompt_eval_count") or 0,
+            reply_tokens=data.get("eval_count") or 0,
+            reply_seconds=(data.get("eval_duration") or 0) / 1e9,
+            cut_off=data.get("done_reason") == "length",
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ChatChunk:
-    """One streamed piece of a reply."""
+    """One streamed piece of a reply. The last one carries the stats."""
 
     text: str = ""
     thinking: str = ""
+    stats: ChatStats | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,14 +171,26 @@ class OllamaClient:
         """Models currently loaded in memory."""
         return await self._list("/api/ps", RunningModel.from_api)
 
-    async def chat(self, model: str, messages: list[dict[str, str]]) -> AsyncIterator[ChatChunk]:
-        """Stream the model's reply to a conversation."""
-        body = {"model": model, "messages": messages}
+    async def chat(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        *,
+        think: bool | None = None,
+        temperature: float | None = None,
+    ) -> AsyncIterator[ChatChunk]:
+        """Stream the model's reply to a conversation. None leaves a setting to the model."""
+        body: dict[str, Any] = {"model": model, "messages": messages}
+        if think is not None:
+            body["think"] = think
+        if temperature is not None:
+            body["options"] = {"temperature": temperature}
         async for data in self._stream("/api/chat", body):
             message = data.get("message") or {}
             yield ChatChunk(
                 text=message.get("content") or "",
                 thinking=message.get("thinking") or "",
+                stats=ChatStats.from_api(data) if data.get("done") else None,
             )
 
     async def pull(self, name: str) -> AsyncIterator[PullProgress]:

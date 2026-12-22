@@ -30,6 +30,8 @@ class FakeOllama:
         self.loaded: set[str] = set()
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.reply = ["Hel", "lo"]
+        self.thinking = ""
+        self.done: dict[str, Any] = {}  # what the last line of the reply says
         self.hang = False  # never finish the reply, until the client gives up
         self.online = True
 
@@ -91,10 +93,14 @@ class FakeOllama:
         yield b'{"status": "success"}\n'
 
     async def stream_reply(self) -> AsyncIterator[bytes]:
+        if self.thinking:
+            yield json.dumps({"message": {"thinking": self.thinking}}).encode() + b"\n"
         for text in self.reply:
             yield json.dumps({"message": {"content": text}}).encode() + b"\n"
         if self.hang:
             await asyncio.Event().wait()
+        if self.done:
+            yield json.dumps({"done": True, **self.done}).encode() + b"\n"
 
 
 @pytest.fixture

@@ -216,6 +216,7 @@ class LamagerApp(App[None]):
         self.table = InstalledTable(INSTALLED_COLUMNS, id="installed")
         self.available = AvailableTable(AVAILABLE_COLUMNS, id="available")
         self.table.below, self.available.above = self.available, self.table
+        self.chat = ChatPanel(self.ollama, id="chat")
         self.download = Static(id="download", markup=False)
         self.pull_worker: Worker[None] | None = None
         self.pull_name = ""
@@ -237,7 +238,7 @@ class LamagerApp(App[None]):
             with Vertical(id="tables"):
                 yield self.table
                 yield self.available
-            yield ChatPanel(self.ollama, id="chat")
+            yield self.chat
         yield self.download
         yield Footer()
 
@@ -287,7 +288,7 @@ class LamagerApp(App[None]):
         if not model.can_chat:
             self.notify(f"{model.name} cannot chat", severity="warning", markup=False)
             return
-        await self.query_one(ChatPanel).open(model)
+        await self.chat.open(model, self.loaded.get(model.name))
 
     @on(DataTable.RowSelected, "#available")
     @work
@@ -302,7 +303,13 @@ class LamagerApp(App[None]):
         if await self.push_screen_wait(ConfirmScreen(question, "Download", danger=False)):
             self.start_pull(suggestion.name)
 
+    def action_toggle_wide_chat(self) -> None:
+        """Give the chat the whole window, or bring the tables back."""
+        tables = self.query_one("#tables")
+        tables.display = not tables.display
+
     def on_chat_panel_closed(self) -> None:
+        self.query_one("#tables").display = True
         self.table.focus()
 
     @work
@@ -332,7 +339,7 @@ class LamagerApp(App[None]):
         if not await self.push_screen_wait(ConfirmScreen(question, "Delete")):
             return
         if await self.perform(model, "deleting…", self.delete(model)):
-            await self.query_one(ChatPanel).forget(model.name)
+            await self.chat.forget(model.name)
             self.notify(f"Deleted {model.name}", markup=False)
 
     @property
@@ -446,6 +453,8 @@ class LamagerApp(App[None]):
 
         self.connected = True
         self.loaded = {model.name: model for model in running}
+        if self.chat.model is not None:
+            self.chat.show_running(self.loaded.get(self.chat.model.name))
         self.show_models()
         if running:
             vram = sum(model.size_vram for model in running) / 1e9
