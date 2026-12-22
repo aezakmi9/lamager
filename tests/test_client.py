@@ -47,6 +47,19 @@ async def test_chat_streams_chunks(client):
     assert [chunk.text async for chunk in client.chat("chatty:4b", HELLO)] == ["Hel", "lo"]
 
 
+async def test_pull_adds_up_all_files(client, fake):
+    progress = [(p.completed, p.total) async for p in client.pull("new:1b")]
+    assert progress == [(0, 0), (450, 900), (450, 1000), (450, 1000)]
+    assert "new:1b" in fake.names
+
+
+async def test_pull_that_ends_early_is_an_error():
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text='{"status": "x"}'))
+    client = OllamaClient("http://fake", transport=transport)
+    with pytest.raises(OllamaError, match="before it was complete"):
+        [progress async for progress in client.pull("new:1b")]
+
+
 async def test_errors_carry_ollamas_reason(client):
     with pytest.raises(OllamaError, match="'ghost' not found"):
         await client.delete("ghost")

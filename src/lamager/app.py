@@ -9,10 +9,12 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal
 from textual.widgets import DataTable, Footer, Header, Static
+from textual.worker import Worker
 
 from lamager.chat import ChatPanel
-from lamager.client import Model, OllamaClient, OllamaError, RunningModel
+from lamager.client import Model, OllamaClient, OllamaError, PullProgress, RunningModel
 from lamager.confirm import ConfirmScreen
+from lamager.pull import PullScreen
 
 REFRESH_SECONDS = 2
 COLUMNS = ("", "Model", "Size", "Params", "Quant", "Capabilities", "Processor", "Unloads in")
@@ -41,6 +43,14 @@ def format_remaining(expires_at: datetime) -> str:
     return f"{seconds}s"
 
 
+def format_progress(name: str, progress: PullProgress) -> str:
+    if not progress.total:
+        return f"Downloading {name}: {progress.status}"
+    percent = 100 * progress.completed // progress.total
+    completed, total = progress.completed / 1e9, progress.total / 1e9
+    return f"Downloading {name}: {percent}% ({completed:.2f} / {total:.2f} GB) · x to cancel"
+
+
 def make_row(model: Model, active: RunningModel | None, activity: str | None) -> list[Text]:
     processor = activity or (format_processor(active) if active else "")
     return [
@@ -62,6 +72,8 @@ class ModelTable(DataTable[Text]):
         ("l", "app.load_model", "Load"),
         ("u", "app.unload_model", "Unload"),
         ("d", "app.delete_model", "Delete"),
+        ("p", "app.pull_model", "Download"),
+        ("x", "app.cancel_pull", "Cancel download"),
     ]
 
 
@@ -71,6 +83,7 @@ class LamagerApp(App[None]):
     #main { height: 1fr; }
     #models { width: 1fr; height: 1fr; }
     #chat { width: 1fr; display: none; }
+    #download { height: 1; padding: 0 1; background: $primary; color: $text; display: none; }
     #status { height: 1; padding: 0 1; }
     #status.error { background: $error; color: $text; }
     """
@@ -82,6 +95,8 @@ class LamagerApp(App[None]):
         # Kept as attributes, not queried: a refresh can finish while the app is
         # closing, when these are no longer on the screen.
         self.table = ModelTable(id="models", cursor_type="row")
+        self.download = Static(id="download", markup=False)
+        self.pull_worker: Worker[None] | None = None
         self.status = Static("Connecting to Ollama…", id="status", markup=False)
         self.models: list[Model] = []
         self.loaded: dict[str, RunningModel] = {}
@@ -92,6 +107,7 @@ class LamagerApp(App[None]):
         with Horizontal(id="main"):
             yield self.table
             yield ChatPanel(self.ollama, id="chat")
+        yield self.download
         yield self.status
         yield Footer()
 
@@ -155,6 +171,40 @@ class LamagerApp(App[None]):
         if await self.perform(model, "deleting…", self.delete(model)):
             await self.query_one(ChatPanel).forget(model.name)
             self.notify(f"Deleted {model.name}", markup=False)
+
+    @property
+    def pulling(self) -> bool:
+        return self.pull_worker is not None and not self.pull_worker.is_finished
+
+    @work
+    async def action_pull_model(self) -> None:
+        if self.pulling:
+            self.notify("Another download is still running", severity="warning")
+            return
+        if name := await self.push_screen_wait(PullScreen()):
+            self.pull_worker = self.pull(name)
+
+    def action_cancel_pull(self) -> None:
+        if self.pulling:
+            self.pull_worker.cancel()
+            self.notify("Download cancelled")
+
+    @work
+    async def pull(self, name: str) -> None:
+        self.download.update(f"Downloading {name}: starting")
+        self.download.display = True
+        try:
+            async for progress in self.ollama.pull(name):
+                self.download.update(format_progress(name, progress))
+        except OllamaError as error:
+            self.notify(
+                str(error), title=f"{name} not downloaded", severity="error", markup=False
+            )
+        else:
+            self.notify(f"Downloaded {name}", markup=False)
+            await self.refresh_models()
+        finally:
+            self.download.display = False
 
     async def delete(self, model: Model) -> None:
         if model.name in self.loaded:

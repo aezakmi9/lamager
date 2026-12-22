@@ -8,6 +8,7 @@ from lamager import app as app_module
 from lamager.app import LamagerApp
 from lamager.chat import ChatPanel
 from lamager.confirm import ConfirmScreen
+from lamager.pull import PullScreen
 
 pytestmark = pytest.mark.anyio
 
@@ -157,3 +158,47 @@ async def test_action_keys_are_plain_letters_in_the_chat(client, fake):
         await pilot.press("d", "u", "l", "q")
         assert app.query_one(Input).value == "dulq"
         assert not isinstance(app.screen, ConfirmScreen)
+
+
+async def start_download(app, pilot, name):
+    await pilot.press("p")
+    await until(lambda: isinstance(app.screen, PullScreen))
+    app.screen.query_one(Input).value = name
+    await pilot.press("enter")
+    await until(lambda: app.pull_worker)
+
+
+async def test_downloaded_model_appears(client):
+    async with running_app(client) as (app, pilot):
+        await start_download(app, pilot, "new:1b")
+        await until(lambda: "new:1b" in app.query_one(DataTable).rows)
+        await until(lambda: not app.download.display)
+
+
+async def test_download_can_be_cancelled(client, fake):
+    fake.hang = True
+    async with running_app(client) as (app, pilot):
+        await start_download(app, pilot, "new:1b")
+        await until(lambda: "45%" in str(app.download.render()))
+        await pilot.press("p")  # only one at a time
+        await pilot.pause()
+        assert not isinstance(app.screen, PullScreen)
+        await pilot.press("x")
+        await until(lambda: not app.pulling and not app.download.display)
+        assert "new:1b" not in fake.names
+
+
+async def test_failed_download_shows_the_reason(client):
+    async with running_app(client) as (app, pilot):
+        await start_download(app, pilot, "ghost")
+        await until(lambda: not app.pulling)
+        assert "file does not exist" in [n.message for n in app._notifications]
+
+
+async def test_download_box_can_be_closed(client, fake):
+    async with running_app(client) as (app, pilot):
+        await pilot.press("p")
+        await until(lambda: isinstance(app.screen, PullScreen))
+        await pilot.press("escape")
+        await until(lambda: not isinstance(app.screen, PullScreen))
+        assert not fake.sent_to("/api/pull")

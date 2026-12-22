@@ -84,6 +84,15 @@ class ChatChunk:
     thinking: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class PullProgress:
+    """How far a download is, counting all the files announced so far."""
+
+    status: str
+    completed: int = 0
+    total: int = 0
+
+
 def base_url() -> str:
     """Server address, taken from OLLAMA_HOST when it is set."""
     host = os.environ.get("OLLAMA_HOST", "").strip() or "127.0.0.1"
@@ -131,22 +140,29 @@ class OllamaClient:
 
     async def chat(self, model: str, messages: list[dict[str, str]]) -> AsyncIterator[ChatChunk]:
         """Stream the model's reply to a conversation."""
-        # Loading a big model can take minutes before the first chunk arrives.
-        timeout = httpx.Timeout(10, read=None)
         body = {"model": model, "messages": messages}
-        try:
-            async with self._http.stream(
-                "POST", "/api/chat", json=body, timeout=timeout
-            ) as response:
-                async for line in response.aiter_lines():
-                    if response.is_error:
-                        raise OllamaError(error_message(line, response.status_code))
-                    yield self._parse_chunk(line)
-                response.raise_for_status()
-        except httpx.HTTPStatusError as error:
-            raise OllamaError(f"Ollama returned HTTP {error.response.status_code}") from error
-        except httpx.RequestError as error:
-            raise OllamaError(f"Lost connection to Ollama at {self.url}") from error
+        async for data in self._stream("/api/chat", body):
+            message = data.get("message") or {}
+            yield ChatChunk(
+                text=message.get("content") or "",
+                thinking=message.get("thinking") or "",
+            )
+
+    async def pull(self, name: str) -> AsyncIterator[PullProgress]:
+        """Download a model. Stopping the iteration stops the download."""
+        layers: dict[str, tuple[int, int]] = {}  # digest -> (completed, total)
+        status = ""
+        async for data in self._stream("/api/pull", {"model": name}):
+            status = data.get("status") or ""
+            if digest := data.get("digest"):
+                layers[digest] = (data.get("completed") or 0, data.get("total") or 0)
+            yield PullProgress(
+                status=status,
+                completed=sum(completed for completed, _ in layers.values()),
+                total=sum(total for _, total in layers.values()),
+            )
+        if status != "success":
+            raise OllamaError("The download ended before it was complete")
 
     async def load(self, model: Model) -> None:
         """Load a model into memory without generating anything."""
@@ -168,18 +184,31 @@ class OllamaClient:
         else:  # embedding models reject /api/generate
             await self._request("POST", "/api/embed", {**body, "input": []})
 
-    def _parse_chunk(self, line: str) -> ChatChunk:
+    async def _stream(self, path: str, body: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        """Send a request and yield each JSON line of the reply as it arrives."""
+        # Loading a big model can take minutes before the first line arrives.
+        timeout = httpx.Timeout(10, read=None)
+        try:
+            async with self._http.stream("POST", path, json=body, timeout=timeout) as response:
+                async for line in response.aiter_lines():
+                    if response.is_error:
+                        raise OllamaError(error_message(line, response.status_code))
+                    yield self._parse_line(line)
+                if response.is_error:  # an error without any explanation
+                    raise OllamaError(error_message("", response.status_code))
+        except httpx.RequestError as error:
+            raise OllamaError(f"Lost connection to Ollama at {self.url}") from error
+
+    def _parse_line(self, line: str) -> dict[str, Any]:
         try:
             data = json.loads(line)
-            if "error" in data:  # failures after the reply has started
-                raise OllamaError(data["error"])
-            message = data.get("message") or {}
-            return ChatChunk(
-                text=message.get("content") or "",
-                thinking=message.get("thinking") or "",
-            )
-        except MALFORMED as error:
+        except ValueError as error:
             raise self._unexpected_reply() from error
+        if not isinstance(data, dict):
+            raise self._unexpected_reply()
+        if "error" in data:  # failures after the reply has started
+            raise OllamaError(data["error"])
+        return data
 
     async def _list[T](self, path: str, parse: Callable[[dict[str, Any]], T]) -> list[T]:
         response = await self._request("GET", path)

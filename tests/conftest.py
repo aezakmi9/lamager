@@ -51,6 +51,8 @@ class FakeOllama:
             return httpx.Response(200, json={"models": self.models})
         if path == "/api/ps":
             return httpx.Response(200, json={"models": [self.running(n) for n in self.loaded]})
+        if path == "/api/pull":
+            return httpx.Response(200, content=self.stream_pull(body["model"]))
         if body["model"] not in self.names:
             return httpx.Response(404, json={"error": f"model '{body['model']}' not found"})
         if path == "/api/chat":
@@ -71,6 +73,22 @@ class FakeOllama:
             "context_length": 4096,
             "expires_at": "2999-01-01T00:00:00.123456789+07:00",
         }
+
+    async def stream_pull(self, name: str) -> AsyncIterator[bytes]:
+        lines = [
+            {"status": "pulling manifest"},
+            {"status": "pulling aaa", "digest": "aaa", "total": 900, "completed": 450},
+            {"status": "pulling bbb", "digest": "bbb", "total": 100},
+        ]
+        for line in lines:
+            yield json.dumps(line).encode() + b"\n"
+        if self.hang:
+            await asyncio.Event().wait()
+        if name == "ghost":
+            yield b'{"error": "file does not exist"}\n'
+            return
+        self.models.append(installed(name, "completion"))
+        yield b'{"status": "success"}\n'
 
     async def stream_reply(self) -> AsyncIterator[bytes]:
         for text in self.reply:

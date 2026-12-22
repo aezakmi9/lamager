@@ -28,6 +28,8 @@ lamager connects to `127.0.0.1:11434`. Set `OLLAMA_HOST` to use another address.
 | `l` | table | Load it into memory |
 | `u` | table | Unload it from memory, even if another program is using it |
 | `d` | table | Delete it from disk (asks first) |
+| `p` | table | Download a model by name |
+| `x` | table | Cancel the download |
 | `q` | table | Quit |
 | `Enter` | chat | Send the message |
 | `Esc` | chat | Stop the reply, or close the chat |
@@ -39,6 +41,7 @@ lamager connects to `127.0.0.1:11434`. Set `OLLAMA_HOST` to use another address.
 
 - ● marks a loaded model, ○ one that is only on disk.
 - Each model keeps its own conversation until you quit. Nothing is saved to disk.
+- One download runs at a time. Quitting stops it.
 - Embedding models cannot chat. Base models can, but they are made for autocomplete.
 - The installed total adds up the listed sizes. Models that share files use less disk.
 - The VRAM figure is what Ollama reports, which can be lower than the real use.
