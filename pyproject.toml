@@ -2,6 +2,7 @@
 name = "lamager"
 version = "0.1.0"
 description = "A simple terminal manager for local Ollama models"
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28",
@@ -17,3 +18,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/lamager"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

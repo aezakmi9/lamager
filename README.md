@@ -1,0 +1,51 @@
+# lamager
+
+A simple terminal manager for local [Ollama](https://ollama.com) models: see what is
+installed, what is loaded right now, and chat with any of them.
+
+## Run
+
+You need [uv](https://docs.astral.sh/uv/) and a running Ollama.
+
+```sh
+uv run lamager
+```
+
+To have the `lamager` command available everywhere:
+
+```sh
+uv tool install .
+```
+
+lamager connects to `127.0.0.1:11434`. Set `OLLAMA_HOST` to use another address.
+
+## Keys
+
+| Key | Where | Action |
+|---|---|---|
+| `↑` `↓` | table | Choose a model |
+| `Enter` | table | Chat with the model |
+| `l` | table | Load it into memory |
+| `u` | table | Unload it from memory, even if another program is using it |
+| `d` | table | Delete it from disk (asks first) |
+| `q` | table | Quit |
+| `Enter` | chat | Send the message |
+| `Esc` | chat | Stop the reply, or close the chat |
+| `Tab` | anywhere | Switch between the table and the chat |
+| `Ctrl+Q` | anywhere | Quit |
+
+## Good to know
+
+- ● marks a loaded model, ○ one that is only on disk.
+- Each model keeps its own conversation until you quit. Nothing is saved to disk.
+- Embedding models cannot chat. Base models can, but they are made for autocomplete.
+- The installed total adds up the listed sizes. Models that share files use less disk.
+- The VRAM figure is what Ollama reports, which can be lower than the real use.
+
+## Tests
+
+```sh
+uv run pytest
+```
+
+The tests use a fake Ollama, so they need no GPU and never touch your models.

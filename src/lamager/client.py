@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Self
@@ -11,6 +11,9 @@ from typing import Any, Self
 import httpx
 
 DEFAULT_PORT = 11434
+
+# What parsing raises when a reply is not JSON, or not the JSON we expect.
+MALFORMED = (ValueError, KeyError, TypeError, AttributeError)
 
 
 class OllamaError(Exception):
@@ -103,9 +106,11 @@ def error_message(body: str, status: int) -> str:
 
 
 class OllamaClient:
-    def __init__(self, url: str | None = None) -> None:
+    def __init__(
+        self, url: str | None = None, *, transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
         self.url = url or base_url()
-        self._http = httpx.AsyncClient(base_url=self.url, timeout=10)
+        self._http = httpx.AsyncClient(base_url=self.url, timeout=10, transport=transport)
 
     async def __aenter__(self) -> Self:
         return self
@@ -118,13 +123,11 @@ class OllamaClient:
 
     async def models(self) -> list[Model]:
         """All installed models."""
-        data = await self._get("/api/tags")
-        return [Model.from_api(item) for item in data["models"]]
+        return await self._list("/api/tags", Model.from_api)
 
     async def running(self) -> list[RunningModel]:
         """Models currently loaded in memory."""
-        data = await self._get("/api/ps")
-        return [RunningModel.from_api(item) for item in data["models"]]
+        return await self._list("/api/ps", RunningModel.from_api)
 
     async def chat(self, model: str, messages: list[dict[str, str]]) -> AsyncIterator[ChatChunk]:
         """Stream the model's reply to a conversation."""
@@ -138,14 +141,7 @@ class OllamaClient:
                 async for line in response.aiter_lines():
                     if response.is_error:
                         raise OllamaError(error_message(line, response.status_code))
-                    data = json.loads(line)
-                    if "error" in data:  # failures after the reply has started
-                        raise OllamaError(data["error"])
-                    message = data.get("message") or {}
-                    yield ChatChunk(
-                        text=message.get("content") or "",
-                        thinking=message.get("thinking") or "",
-                    )
+                    yield self._parse_chunk(line)
                 response.raise_for_status()
         except httpx.HTTPStatusError as error:
             raise OllamaError(f"Ollama returned HTTP {error.response.status_code}") from error
@@ -172,8 +168,28 @@ class OllamaClient:
         else:  # embedding models reject /api/generate
             await self._request("POST", "/api/embed", {**body, "input": []})
 
-    async def _get(self, path: str) -> dict[str, Any]:
-        return (await self._request("GET", path)).json()
+    def _parse_chunk(self, line: str) -> ChatChunk:
+        try:
+            data = json.loads(line)
+            if "error" in data:  # failures after the reply has started
+                raise OllamaError(data["error"])
+            message = data.get("message") or {}
+            return ChatChunk(
+                text=message.get("content") or "",
+                thinking=message.get("thinking") or "",
+            )
+        except MALFORMED as error:
+            raise self._unexpected_reply() from error
+
+    async def _list[T](self, path: str, parse: Callable[[dict[str, Any]], T]) -> list[T]:
+        response = await self._request("GET", path)
+        try:
+            return [parse(item) for item in response.json()["models"]]
+        except MALFORMED as error:
+            raise self._unexpected_reply() from error
+
+    def _unexpected_reply(self) -> OllamaError:
+        return OllamaError(f"Unexpected reply from {self.url} (is it really Ollama?)")
 
     async def _request(
         self, method: str, path: str, body: dict[str, Any] | None = None

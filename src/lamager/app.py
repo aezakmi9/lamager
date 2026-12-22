@@ -76,9 +76,13 @@ class LamagerApp(App[None]):
     """
     BINDINGS = [("q", "quit", "Quit")]
 
-    def __init__(self) -> None:
+    def __init__(self, ollama: OllamaClient | None = None) -> None:
         super().__init__()
-        self.ollama = OllamaClient()
+        self.ollama = ollama or OllamaClient()
+        # Kept as attributes, not queried: a refresh can finish while the app is
+        # closing, when these are no longer on the screen.
+        self.table = ModelTable(id="models", cursor_type="row")
+        self.status = Static("Connecting to Ollama…", id="status", markup=False)
         self.models: list[Model] = []
         self.loaded: dict[str, RunningModel] = {}
         self.activities: dict[str, str] = {}  # model name -> what we are doing to it
@@ -86,15 +90,14 @@ class LamagerApp(App[None]):
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="main"):
-            yield ModelTable(id="models", cursor_type="row")
+            yield self.table
             yield ChatPanel(self.ollama, id="chat")
-        yield Static("Connecting to Ollama…", id="status", markup=False)
+        yield self.status
         yield Footer()
 
     def on_mount(self) -> None:
-        table = self.query_one(DataTable)
         for column in COLUMNS:
-            table.add_column(column, key=column)
+            self.table.add_column(column, key=column)
         self.watch_ollama()
 
     async def on_unmount(self) -> None:
@@ -102,7 +105,7 @@ class LamagerApp(App[None]):
 
     def selected_model(self) -> Model | None:
         """The model under the cursor, unless an action on it is still running."""
-        position = self.query_one(ModelTable).cursor_row
+        position = self.table.cursor_row
         if not 0 <= position < len(self.models):
             return None
         model = self.models[position]
@@ -121,7 +124,7 @@ class LamagerApp(App[None]):
         await self.query_one(ChatPanel).open(model)
 
     def on_chat_panel_closed(self) -> None:
-        self.query_one(ModelTable).focus()
+        self.table.focus()
 
     @work
     async def action_load_model(self) -> None:
@@ -202,7 +205,7 @@ class LamagerApp(App[None]):
         )
 
     def show_models(self) -> None:
-        table = self.query_one(DataTable)
+        table = self.table
         rows = {
             model.name: make_row(
                 model, self.loaded.get(model.name), self.activities.get(model.name)
@@ -232,6 +235,5 @@ class LamagerApp(App[None]):
         table.move_cursor(row=position)
 
     def show_status(self, message: str, *, error: bool = False) -> None:
-        status = self.query_one("#status", Static)
-        status.update(message)
-        status.set_class(error, "error")
+        self.status.update(message)
+        self.status.set_class(error, "error")
